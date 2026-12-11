@@ -4010,9 +4010,10 @@ static acpi_status get_kb_status(struct get_four_zoned_kb_output *out)
 
     if (!obj || obj->type != ACPI_TYPE_BUFFER || obj->buffer.length != 16)
     {
-        pr_err("Unexpected output format getting kb zone status, buffer "
-               "length:%d\n",
-               obj->buffer.length);
+        pr_err("Unexpected output format getting kb zone status, obj=%s type=%u length=%u\n",
+               obj ? "valid" : "null",
+               obj ? obj->type : 0,
+               (obj && obj->type == ACPI_TYPE_BUFFER) ? obj->buffer.length : 0);
         goto failed;
     }
 
@@ -4225,7 +4226,7 @@ static acpi_status set_per_zone_color(struct per_zone_color *input)
     if (ACPI_FAILURE(status))
     {
         pr_err("Error setting KB status.\n");
-        return -ENODEV;
+        return AE_ERROR;
     }
 
     for (int i = 0; i < 4; i++)
@@ -4295,9 +4296,9 @@ static ssize_t per_zoned_rgb_kb_store(struct device *dev, struct device_attribut
         i++;
     }
 
-    if (!token || kstrtoint(token, 10, &colors.brightness) || colors.brightness < 0 || colors.brightness > 100)
+    if (i != 4 || !token || kstrtoint(token, 10, &colors.brightness) || colors.brightness < 0 || colors.brightness > 100)
     {
-        pr_err("Invalid brightness value.\n");
+        pr_err("Invalid brightness or zone count value.\n");
         return -EINVAL;
     }
 

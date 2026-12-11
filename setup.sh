@@ -1,30 +1,29 @@
 #!/bin/bash
 
-# DAMX Installer Script
-# This script installs, uninstalls, or updates the DAMX Suite for Acer laptops on Linux
-# Components: Linuwu-Sense (drivers), DAMX-Daemon, and DAMX-GUI
+# DAMX Suite Installer v2.0.0 (Rust Edition)
+# Components: Linuwu-Sense (C kernel driver + DKMS), damx-daemon (Rust), damx-gui (Rust), damx-cli (Rust)
 
-# Constants
-SCRIPT_VERSION="1.0.2"
+set -u
+
+SCRIPT_VERSION="2.0.0"
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 INSTALL_DIR="/opt/damx"
 BIN_DIR="/usr/local/bin"
 SYSTEMD_DIR="/etc/systemd/system"
 DAEMON_SERVICE_NAME="damx-daemon.service"
+NITRO_SERVICE_NAME="nitro-key-detection.service"
 DESKTOP_FILE_DIR="/usr/share/applications"
 ICON_DIR="/usr/share/icons/hicolor/256x256/apps"
 
-# Legacy paths for cleanup (uppercase naming convention)
 LEGACY_INSTALL_DIR="/opt/DAMX"
 LEGACY_DAEMON_SERVICE_NAME="DAMX-Daemon.service"
 
-# Colors for terminal output
 RED='\033[0;31m'
 GREEN='\033[0;32m'
 YELLOW='\033[0;33m'
 BLUE='\033[0;34m'
-NC='\033[0m' # No Color
+NC='\033[0m'
 
-# Function to pause script execution
 pause() {
   if [ -t 0 ]; then
     echo -e "${BLUE}Press any key to continue...${NC}"
@@ -32,12 +31,9 @@ pause() {
   fi
 }
 
-# Function to check and elevate privileges
 check_root() {
   if [ "$EUID" -ne 0 ]; then
     echo -e "${YELLOW}This script requires root privileges.${NC}"
-
-    # Check if sudo is available
     if command -v sudo &> /dev/null; then
       echo -e "${BLUE}Attempting to run with sudo...${NC}"
       exec sudo "$0" "$@"
@@ -51,460 +47,12 @@ check_root() {
 }
 
 print_banner() {
-  clear
-  echo -e "${BLUE}==========================================${NC}"
-  echo -e "${BLUE}       DAMX Suite Installer v${SCRIPT_VERSION}        ${NC}"
-  echo -e "${BLUE}    Acer Laptop WMI Controls for Linux  ${NC}"
-  echo -e "${BLUE}==========================================${NC}"
+  if [ -t 1 ]; then clear; fi
+  echo -e "${BLUE}==================================================${NC}"
+  echo -e "${BLUE}       DAMX Suite Installer v${SCRIPT_VERSION} (Rust)      ${NC}"
+  echo -e "${BLUE}     Acer Nitro / Predator Controls for Linux    ${NC}"
+  echo -e "${BLUE}==================================================${NC}"
   echo ""
-}
-
-# Function to detect and clean up legacy installations
-cleanup_legacy_installation() {
-  echo -e "${YELLOW}Checking for legacy installations...${NC}"
-  local cleanup_performed=false
-
-  # Check for legacy service file (uppercase naming)
-  if [ -f "${SYSTEMD_DIR}/${LEGACY_DAEMON_SERVICE_NAME}" ]; then
-    echo -e "${BLUE}Found legacy service file: ${LEGACY_DAEMON_SERVICE_NAME}${NC}"
-
-    # Stop the legacy service if it's running
-    if systemctl is-active --quiet ${LEGACY_DAEMON_SERVICE_NAME} 2>/dev/null; then
-      echo "Stopping legacy service..."
-      systemctl stop ${LEGACY_DAEMON_SERVICE_NAME}
-    fi
-
-    # Disable the legacy service if it's enabled
-    if systemctl is-enabled --quiet ${LEGACY_DAEMON_SERVICE_NAME} 2>/dev/null; then
-      echo "Disabling legacy service..."
-      systemctl disable ${LEGACY_DAEMON_SERVICE_NAME}
-    fi
-
-    # Remove the legacy service file
-    echo "Removing legacy service file..."
-    rm -f "${SYSTEMD_DIR}/${LEGACY_DAEMON_SERVICE_NAME}"
-    cleanup_performed=true
-  fi
-
-  # Check for legacy installation directory (uppercase naming)
-  if [ -d "${LEGACY_INSTALL_DIR}" ]; then
-    echo -e "${BLUE}Found legacy installation directory: ${LEGACY_INSTALL_DIR}${NC}"
-    echo "Removing legacy installation directory..."
-    rm -rf "${LEGACY_INSTALL_DIR}"
-    cleanup_performed=true
-  fi
-
-  # Check for other potential legacy artifacts
-  local legacy_artifacts=(
-    "/usr/local/bin/DAMX-Daemon"
-    "/usr/share/applications/DAMX.desktop"
-    "/usr/share/icons/hicolor/256x256/apps/DAMX.png"
-  )
-
-  for artifact in "${legacy_artifacts[@]}"; do
-    if [ -f "$artifact" ] || [ -d "$artifact" ]; then
-      echo "Removing legacy artifact: $artifact"
-      rm -rf "$artifact"
-      cleanup_performed=true
-    fi
-  done
-
-  # Reload systemd daemon if any service changes were made
-  if [ "$cleanup_performed" = true ]; then
-    echo "Reloading systemd daemon configuration..."
-    systemctl daemon-reload
-    echo -e "${GREEN}Legacy installation cleanup completed.${NC}"
-  else
-    echo -e "${GREEN}No legacy installations found.${NC}"
-  fi
-
-  return 0
-}
-
-# Function to perform comprehensive cleanup for uninstall/reinstall
-comprehensive_cleanup() {
-  echo -e "${YELLOW}Performing comprehensive cleanup...${NC}"
-
-  # Stop and disable current daemon service
-  if systemctl is-active --quiet ${DAEMON_SERVICE_NAME} 2>/dev/null; then
-    echo "Stopping current DAMX-Daemon service..."
-    systemctl stop ${DAEMON_SERVICE_NAME}
-  fi
-
-  if systemctl is-enabled --quiet ${DAEMON_SERVICE_NAME} 2>/dev/null; then
-    echo "Disabling current DAMX-Daemon service..."
-    systemctl disable ${DAEMON_SERVICE_NAME}
-  fi
-
-  # Remove current service file
-  if [ -f "${SYSTEMD_DIR}/${DAEMON_SERVICE_NAME}" ]; then
-    echo "Removing current service file..."
-    rm -f "${SYSTEMD_DIR}/${DAEMON_SERVICE_NAME}"
-  fi
-
-  # Clean up nitro key detection service
-  cleanup_nitro_service
-
-  # Clean up legacy installations
-  cleanup_legacy_installation
-
-  # Remove current installed files
-  echo "Removing current installation files..."
-  rm -rf ${INSTALL_DIR}
-  rm -f ${BIN_DIR}/DAMX
-  rm -f ${DESKTOP_FILE_DIR}/damx.desktop
-  rm -f ${ICON_DIR}/damx.png
-
-  # Uninstall drivers if Linuwu-Sense folder exists
-  if [ -d "Linuwu-Sense" ]; then
-    echo "Uninstalling drivers..."
-    cd Linuwu-Sense
-    if [ -f "Makefile" ]; then
-      make uninstall 2>/dev/null || true
-    fi
-    cd ..
-  fi
-
-  # Remove nitro key configuration
-  rm -rf /etc/damx
-
-  # Final systemd daemon reload
-  systemctl daemon-reload
-
-  echo -e "${GREEN}Comprehensive cleanup completed.${NC}"
-  return 0
-}
-
-# Function to clean up nitro key detection service
-cleanup_nitro_service() {
-  echo -e "${YELLOW}Cleaning up Nitro Key Detection Service...${NC}"
-  
-  NITRO_SERVICE_NAME="nitro-key-detection.service"
-  
-  # Stop the service if it's running
-  if systemctl is-active --quiet ${NITRO_SERVICE_NAME} 2>/dev/null; then
-    echo "Stopping ${NITRO_SERVICE_NAME}..."
-    systemctl stop ${NITRO_SERVICE_NAME}
-  fi
-  
-  # Disable the service if it's enabled
-  if systemctl is-enabled --quiet ${NITRO_SERVICE_NAME} 2>/dev/null; then
-    echo "Disabling ${NITRO_SERVICE_NAME}..."
-    systemctl disable ${NITRO_SERVICE_NAME}
-  fi
-  
-  # Remove the service file
-  if [ -f "${SYSTEMD_DIR}/${NITRO_SERVICE_NAME}" ]; then
-    echo "Removing ${NITRO_SERVICE_NAME} file..."
-    rm -f "${SYSTEMD_DIR}/${NITRO_SERVICE_NAME}"
-  fi
-  
-  # Remove the nitro key detection script
-  if [ -f "/usr/local/bin/nitro-key-detection.sh" ]; then
-    echo "Removing nitro-key-detection.sh script..."
-    rm -f "/usr/local/bin/nitro-key-detection.sh"
-  fi
-  
-  # Remove nitro key configuration
-  if [ -f "/etc/damx/nitro_key.conf" ]; then
-    echo "Removing nitro_key.conf configuration..."
-    rm -f "/etc/damx/nitro_key.conf"
-  fi
-  
-  echo -e "${GREEN}Nitro Key Detection Service cleanup completed.${NC}"
-}
-
-# Detect the compiler used to build the running kernel.
-is_llvm_kernel() {
-  local kernel_release
-  local kernel_build
-  local config_file
-
-  kernel_release=$(uname -r)
-  kernel_build="/lib/modules/${kernel_release}/build"
-
-  for config_file in "/boot/config-${kernel_release}" "${kernel_build}/.config"; do
-    if [ -r "$config_file" ] && grep -q '^CONFIG_CC_IS_CLANG=y' "$config_file"; then
-      return 0
-    fi
-  done
-
-  if command -v zgrep &> /dev/null &&
-     [ -r /proc/config.gz ] &&
-     zgrep -q '^CONFIG_CC_IS_CLANG=y' /proc/config.gz; then
-    return 0
-  fi
-
-  if grep -qsiE 'clang|llvm' /proc/version 2>/dev/null; then
-    return 0
-  fi
-
-  if [ -r "${kernel_build}/include/generated/compile.h" ] &&
-     grep -qsiE 'clang|llvm' "${kernel_build}/include/generated/compile.h"; then
-    return 0
-  fi
-
-  # CachyOS kernels are LLVM-built by default. Keep this fallback for
-  # installations where the running kernel does not expose its build config.
-  if [ -r /etc/os-release ] && grep -qi 'cachyos' /etc/os-release; then
-    return 0
-  fi
-
-  return 1
-}
-
-# Install build dependencies based on distribution
-install_build_deps() {
-  if command -v pacman &> /dev/null; then
-    # Arch-based (including CachyOS, Manjaro, EndeavourOS)
-    pacman -S --needed --noconfirm base-devel
-    if is_llvm_kernel; then
-      pacman -S --needed --noconfirm clang llvm lld
-    fi
-  elif command -v apt-get &> /dev/null; then
-    apt-get update && apt-get install -y build-essential
-  elif command -v dnf &> /dev/null; then
-    dnf install -y gcc make kernel-devel
-  elif command -v zypper &> /dev/null; then
-    zypper install -y gcc make kernel-devel
-  fi
-}
-
-install_drivers() {
-  local build_args=()
-  local orig_dir
-  orig_dir="$(pwd)"
-  local build_dir="/tmp/damx_linuwu_sense_build"
-
-  echo -e "${YELLOW}Installing Linuwu-Sense drivers...${NC}"
-
-  if [ ! -d "Linuwu-Sense" ]; then
-    echo -e "${RED}Error: Linuwu-Sense directory not found!${NC}"
-    echo "Please make sure the script is run from the same directory containing Linuwu-Sense folder."
-    pause
-    return 1
-  fi
-
-  rm -rf "$build_dir"
-  cp -r Linuwu-Sense "$build_dir"
-  cd "$build_dir"
-
-  # Install required build dependencies
-  if ! command -v make &> /dev/null; then
-    echo -e "${YELLOW}Installing build tools...${NC}"
-    install_build_deps || {
-      cd "$orig_dir"
-      rm -rf "$build_dir"
-      return 1
-    }
-  fi
-
-  # Build driver with appropriate compiler flags
-  if is_llvm_kernel; then
-    echo -e "${YELLOW}Detected LLVM-compiled kernel, using Clang...${NC}"
-    if ! command -v clang &> /dev/null; then
-      install_build_deps || {
-        cd "$orig_dir"
-        rm -rf "$build_dir"
-        return 1
-      }
-    fi
-    build_args=(LLVM=1 CC=clang)
-  fi
-
-  if ! make clean "${build_args[@]}" || ! make "${build_args[@]}"; then
-    echo -e "${RED}Error: Failed to build Linuwu-Sense drivers${NC}"
-    cd "$orig_dir"
-    rm -rf "$build_dir"
-    pause
-    return 1
-  fi
-
-  if ! make install "${build_args[@]}"; then
-    echo -e "${RED}Error: Failed to install Linuwu-Sense drivers${NC}"
-    cd "$orig_dir"
-    rm -rf "$build_dir"
-    pause
-    return 1
-  fi
-
-  # Copy back compiled module if needed
-  if [ -f "src/linuwu_sense.ko" ]; then
-    cp -f "src/linuwu_sense.ko" "$orig_dir/Linuwu-Sense/src/" 2>/dev/null || true
-  fi
-
-  cd "$orig_dir"
-  rm -rf "$build_dir"
-  echo -e "${GREEN}Linuwu-Sense drivers installed successfully!${NC}"
-  return 0
-}
-
-install_daemon() {
-  echo -e "${YELLOW}Installing DAMX-Daemon...${NC}"
-
-  if [ ! -d "DAMX-Daemon" ]; then
-    echo -e "${RED}Error: DAMX-Daemon directory not found!${NC}"
-    echo "Please make sure the script is run from the same directory containing DAMX-Daemon folder."
-    pause
-    return 1
-  fi
-
-  # Create installation directory
-  mkdir -p ${INSTALL_DIR}/daemon
-
-  # Copy daemon binary
-  cp -f DAMX-Daemon/DAMX-Daemon ${INSTALL_DIR}/daemon/
-  chmod +x ${INSTALL_DIR}/daemon/DAMX-Daemon
-
-  # Create systemd service file with improved configuration
-  cat > ${SYSTEMD_DIR}/${DAEMON_SERVICE_NAME} << EOL
-[Unit]
-Description=DAMX Daemon for Acer laptops
-After=network.target
-
-[Service]
-Type=simple
-ExecStart=${INSTALL_DIR}/daemon/DAMX-Daemon
-Restart=on-failure
-RestartSec=5
-User=root
-StandardOutput=journal
-StandardError=journal
-
-[Install]
-WantedBy=multi-user.target
-EOL
-
-  # Enable and start the service
-  systemctl daemon-reload
-  systemctl enable ${DAEMON_SERVICE_NAME}
-  systemctl start ${DAEMON_SERVICE_NAME}
-
-  # Verify service is running
-  if systemctl is-active --quiet ${DAEMON_SERVICE_NAME}; then
-    echo -e "${GREEN}DAMX-Daemon installed and service started successfully!${NC}"
-    return 0
-  else
-    echo -e "${RED}Warning: DAMX-Daemon service may not have started correctly. Check with 'systemctl status ${DAEMON_SERVICE_NAME}'${NC}"
-    return 1
-  fi
-}
-
-install_gui() {
-  echo -e "${YELLOW}Installing DAMX-GUI...${NC}"
-
-  if [ ! -d "DAMX-GUI" ]; then
-    echo -e "${RED}Error: DAMX-GUI directory not found!${NC}"
-    echo "Please make sure the script is run from the same directory containing DAMX-GUI folder."
-    pause
-    return 1
-  fi
-
-  # Create installation directory
-  mkdir -p ${INSTALL_DIR}/gui
-
-  # Copy GUI files
-  cp -rf DAMX-GUI/* ${INSTALL_DIR}/gui/
-  chmod +x ${INSTALL_DIR}/gui/DivAcerManagerMax
-
-  # Create icon directory if it doesn't exist
-  mkdir -p ${ICON_DIR}
-
-  # Copy icon
-  cp -f DAMX-GUI/icon.png ${ICON_DIR}/damx.png
-
-  # Create desktop entry
-  cat > ${DESKTOP_FILE_DIR}/damx.desktop << EOL
-[Desktop Entry]
-Name=DAMX
-Comment=Div Acer Manager Max
-Exec=${INSTALL_DIR}/gui/DivAcerManagerMax
-Icon=damx
-Terminal=false
-Type=Application
-Categories=Utility;System;
-Keywords=acer;laptop;system;
-EOL
-
-  # Create command shortcut
-  cat > ${BIN_DIR}/DAMX << EOL
-#!/bin/bash
-${INSTALL_DIR}/gui/DivAcerManagerMax "\$@"
-EOL
-  chmod +x ${BIN_DIR}/DAMX
-
-  echo -e "${GREEN}DAMX-GUI installed successfully!${NC}"
-  return 0
-}
-
-configure_nitro_button() {
-  echo -e "${YELLOW}Configuring Nitro/PredatorSense Button Hardware Code...${NC}"
-
-  # Ask user if they want to setup the key with 10 second timeout.
-  # Default to No so installs/updates do not silently add a keyboard hook service.
-  # Predator machines have the same dedicated button (the PredatorSense key) —
-  # it even sends the same code as the Nitro key on the models tested so far.
-  echo -e "${YELLOW}Do you want to setup your Nitro/PredatorSense Key? (y/N) - Waiting 10 seconds...${NC}"
-  read -t 10 -n 1 -r response
-  
-  # Default to No if timeout or empty response
-  if [[ $? -ne 0 ]] || [[ -z "$response" ]]; then
-    echo -e "\n${BLUE}No response detected. Skipping Nitro button setup.${NC}"
-    response="N"
-  fi
-
-  # Check if user wants to skip
-  if [[ ! "$response" =~ ^[Yy]$ ]]; then
-    echo -e "${BLUE}Skipping button configuration. You can run setup again later to enable it.${NC}"
-    return 0
-  fi
-
-  if ! command -v evtest &> /dev/null; then
-    echo -e "${BLUE}Installing evtest for hardware detection...${NC}"
-    if command -v apt-get &> /dev/null; then
-      apt-get update && apt-get install -y evtest
-    elif command -v dnf &> /dev/null; then
-      dnf install -y evtest
-    elif command -v pacman &> /dev/null; then
-      pacman -S --noconfirm --needed evtest
-    else
-      echo -e "${RED}Could not install evtest automatically. Install it with your package manager and re-run setup.${NC}"
-      return 1
-    fi
-  fi
-
-  DEVICE=$(grep -A 5 -B 5 "AT Translated Set 2 keyboard" /proc/bus/input/devices | grep -m 1 "event" | sed 's/.*event\([0-9]\+\).*/\/dev\/input\/event\1/')
-  
-  mkdir -p /etc/damx
-
-  if [ -z "$DEVICE" ]; then
-    echo -e "${RED}Error: Keyboard hardware not found! Using default Nitro code (425).${NC}"
-    echo "NITRO_KEY=425" > /etc/damx/nitro_key.conf
-    return 1
-  fi
-
-  echo -e "${GREEN}Keyboard detected at: $DEVICE${NC}"
-  echo -e "${YELLOW}>>> PLEASE PRESS YOUR NITRO / PREDATORSENSE BUTTON NOW (Waiting 30 seconds)... <<<${NC}"
-
-  # On both Nitro and Predator EC keyboards the button arrives as scancode
-  # 0xf5, which the kernel maps to keycode 425 unless an hwdb quirk remaps
-  # it (some models get prog1/148). Capturing beats hardcoding either one.
-  CAPTURED_CODE=$(timeout 30 evtest "$DEVICE" | grep -m 1 "type 1 (EV_KEY).*value 1" | sed -n 's/.*code \([0-9]*\).*/\1/p')
-
-  if [ -n "$CAPTURED_CODE" ]; then
-    echo -e "${GREEN}Success! Button code captured: ${CAPTURED_CODE}${NC}"
-    echo "NITRO_KEY=$CAPTURED_CODE" > /etc/damx/nitro_key.conf
-  else
-    echo -e "${RED}Timeout or no key detected. Falling back to default code (425).${NC}"
-    echo -e "${YELLOW}If you DID press the button: key remappers like keyd or kmonad grab the${NC}"
-    echo -e "${YELLOW}keyboard exclusively, so this capture (and the detection service) never${NC}"
-    echo -e "${YELLOW}sees the key. Stop the remapper and re-run setup, or bind the key in the${NC}"
-    echo -e "${YELLOW}remapper's own config instead.${NC}"
-    echo "NITRO_KEY=425" > /etc/damx/nitro_key.conf
-  fi
-  
-  # Install NitroKeyDetection.sh as a service
-  install_nitro_service
 }
 
 detect_desktop_user() {
@@ -525,278 +73,491 @@ detect_desktop_user() {
   awk -F: '$3 >= 1000 && $3 < 60000 && $1 != "nobody" { print $1; exit }' /etc/passwd
 }
 
-install_nitro_service() {
-  echo -e "${YELLOW}Installing Nitro Key Detection Service...${NC}"
-  
-    # First, remove any existing installation
-  # cleanup_nitro_service
-  
-  # Get the directory where the main script is located
-  SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-  NITRO_SCRIPT="$SCRIPT_DIR/nitro-key-detection.sh"
-  TARGET_USER=$(detect_desktop_user)
+cleanup_legacy_installation() {
+  echo -e "${YELLOW}Checking for legacy installations...${NC}"
+  local cleanup_performed=false
 
-  if [ -z "$TARGET_USER" ] || ! id -u "$TARGET_USER" >/dev/null 2>&1; then
-    echo -e "${RED}Error: Could not determine desktop user for Nitro key launcher.${NC}"
+  if [ -f "${SYSTEMD_DIR}/${LEGACY_DAEMON_SERVICE_NAME}" ]; then
+    systemctl stop "${LEGACY_DAEMON_SERVICE_NAME}" 2>/dev/null || true
+    systemctl disable "${LEGACY_DAEMON_SERVICE_NAME}" 2>/dev/null || true
+    rm -f "${SYSTEMD_DIR}/${LEGACY_DAEMON_SERVICE_NAME}"
+    cleanup_performed=true
+  fi
+
+  if [ -d "${LEGACY_INSTALL_DIR}" ]; then
+    rm -rf "${LEGACY_INSTALL_DIR}"
+    cleanup_performed=true
+  fi
+
+  local legacy_artifacts=(
+    "/usr/local/bin/DAMX-Daemon"
+    "/usr/local/bin/nitro-key-detection.sh"
+    "/usr/share/applications/DAMX.desktop"
+    "/usr/share/icons/hicolor/256x256/apps/DAMX.png"
+    "/opt/damx/daemon/DAMX-Daemon"
+    "/opt/damx/gui/DivAcerManagerMax"
+    "/tmp/damx_restart_attempts"
+  )
+
+  for artifact in "${legacy_artifacts[@]}"; do
+    if [ -e "$artifact" ]; then
+      echo "Removing legacy artifact: $artifact"
+      rm -rf "$artifact"
+      cleanup_performed=true
+    fi
+  done
+
+  if [ "$cleanup_performed" = true ]; then
+    systemctl daemon-reload
+    echo -e "${GREEN}Legacy cleanup completed.${NC}"
+  else
+    echo -e "${GREEN}No legacy artifacts found.${NC}"
+  fi
+}
+
+cleanup_nitro_service() {
+  echo -e "${YELLOW}Cleaning up Nitro Key Detection Service...${NC}"
+  systemctl stop "${NITRO_SERVICE_NAME}" 2>/dev/null || true
+  systemctl disable "${NITRO_SERVICE_NAME}" 2>/dev/null || true
+  rm -f "${SYSTEMD_DIR}/${NITRO_SERVICE_NAME}"
+  rm -f "/usr/local/bin/nitro-key-detection.sh"
+  rm -f "/etc/damx/nitro_key.conf"
+  echo -e "${GREEN}Nitro Key Detection Service cleanup completed.${NC}"
+}
+
+comprehensive_cleanup() {
+  echo -e "${YELLOW}Performing comprehensive cleanup...${NC}"
+
+  systemctl stop "${DAEMON_SERVICE_NAME}" 2>/dev/null || true
+  systemctl disable "${DAEMON_SERVICE_NAME}" 2>/dev/null || true
+  rm -f "${SYSTEMD_DIR}/${DAEMON_SERVICE_NAME}"
+
+  cleanup_nitro_service
+  cleanup_legacy_installation
+
+  rm -rf "${INSTALL_DIR}"
+  rm -f "${BIN_DIR}/DAMX" "${BIN_DIR}/damx" "${BIN_DIR}/damx-cli" "${BIN_DIR}/damx-daemon"
+  rm -f "${DESKTOP_FILE_DIR}/damx.desktop"
+  rm -f "${ICON_DIR}/damx.png"
+
+  if command -v dkms &>/dev/null && dkms status linuwu-sense 2>/dev/null | grep -q linuwu-sense; then
+    echo "Removing Linuwu-Sense DKMS module..."
+    dkms remove linuwu-sense/2.0.0 --all 2>/dev/null || true
+    rm -rf /usr/src/linuwu-sense-2.0.0
+  fi
+
+  if [ -d "${SCRIPT_DIR}/Linuwu-Sense" ]; then
+    echo "Uninstalling Linuwu-Sense kernel driver..."
+    (cd "${SCRIPT_DIR}/Linuwu-Sense" && [ -f Makefile ] && make uninstall 2>/dev/null || true)
+  fi
+
+  rm -rf /etc/damx /run/damx
+  systemctl daemon-reload
+  echo -e "${GREEN}Comprehensive cleanup completed.${NC}"
+}
+
+is_llvm_kernel() {
+  local kernel_release kernel_build config_file
+  kernel_release=$(uname -r)
+  kernel_build="/lib/modules/${kernel_release}/build"
+
+  for config_file in "/boot/config-${kernel_release}" "${kernel_build}/.config"; do
+    if [ -r "$config_file" ] && grep -q '^CONFIG_CC_IS_CLANG=y' "$config_file"; then
+      return 0
+    fi
+  done
+
+  if command -v zgrep &>/dev/null && [ -r /proc/config.gz ] && zgrep -q '^CONFIG_CC_IS_CLANG=y' /proc/config.gz; then
+    return 0
+  fi
+
+  if grep -qsiE 'clang|llvm' /proc/version 2>/dev/null; then
+    return 0
+  fi
+
+  if [ -r "${kernel_build}/include/generated/compile.h" ] && grep -qsiE 'clang|llvm' "${kernel_build}/include/generated/compile.h"; then
+    return 0
+  fi
+
+  if [ -r /etc/os-release ] && grep -qi 'cachyos' /etc/os-release; then
+    return 0
+  fi
+
+  return 1
+}
+
+install_build_deps() {
+  if command -v pacman &>/dev/null; then
+    pacman -S --needed --noconfirm base-devel
+    if is_llvm_kernel; then
+      pacman -S --needed --noconfirm clang llvm lld
+    fi
+  elif command -v apt-get &>/dev/null; then
+    apt-get update && apt-get install -y build-essential
+  elif command -v dnf &>/dev/null; then
+    dnf install -y gcc make kernel-devel
+  elif command -v zypper &>/dev/null; then
+    zypper install -y gcc make kernel-devel
+  fi
+}
+
+find_cargo_cmd() {
+  local build_user="$1"
+  local user_home
+  user_home=$(getent passwd "$build_user" | cut -d: -f6)
+  if [ -n "$user_home" ] && [ -x "${user_home}/.cargo/bin/cargo" ]; then
+    echo "${user_home}/.cargo/bin/cargo"
+    return 0
+  fi
+  if command -v cargo &>/dev/null; then
+    command -v cargo
+    return 0
+  fi
+  return 1
+}
+
+build_rust_suite() {
+  echo -e "${YELLOW}Building DAMX Rust Suite (damx-daemon, damx-gui, damx-cli)...${NC}"
+  local build_user cargo_bin
+  build_user=$(detect_desktop_user)
+  [ -z "$build_user" ] && build_user="root"
+
+  if ! cargo_bin=$(find_cargo_cmd "$build_user"); then
+    echo -e "${RED}Error: Rust toolchain (cargo) not found!${NC}"
+    echo -e "Install Rust via: ${BLUE}curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh${NC}"
     return 1
   fi
 
-  echo -e "${BLUE}The button will launch DAMX for user: ${TARGET_USER}${NC}"
-  
-  # Check if NitroKeyDetection.sh exists
-  if [ ! -f "$NITRO_SCRIPT" ]; then
-    echo -e "${RED}Error: NitroKeyDetection.sh not found in $SCRIPT_DIR${NC}"
+  local cargo_dir
+  cargo_dir="$(dirname "$cargo_bin")"
+  echo -e "${BLUE}Using cargo: ${cargo_bin} (as user ${build_user})${NC}"
+
+  if [ "$build_user" != "root" ]; then
+    sudo -u "$build_user" env PATH="${cargo_dir}:${PATH}" \
+      bash -c "cd \"\$1\" && cargo build --release --workspace" _ "${SCRIPT_DIR}"
+  else
+    (cd "${SCRIPT_DIR}" && PATH="${cargo_dir}:${PATH}" cargo build --release --workspace)
+  fi
+
+  local rc=$?
+  if [ $rc -ne 0 ]; then
+    echo -e "${RED}Error: Cargo build failed!${NC}"
     return 1
   fi
-  
-  # Make the script executable
-  chmod +x "$NITRO_SCRIPT"
-  
-  # Copy script to /usr/local/bin
-  cp "$NITRO_SCRIPT" /usr/local/bin/
-  chmod +x "/usr/local/bin/nitro-key-detection.sh"
-  
-  # Create systemd service file
-  cat > /etc/systemd/system/nitro-key-detection.service << EOF
+
+  echo -e "${GREEN}Rust binaries built successfully!${NC}"
+  return 0
+}
+
+install_drivers() {
+  local build_args=()
+  local build_dir="/tmp/damx_linuwu_sense_build"
+
+  echo -e "${YELLOW}Installing Linuwu-Sense kernel driver...${NC}"
+
+  if [ ! -d "${SCRIPT_DIR}/Linuwu-Sense" ]; then
+    echo -e "${RED}Error: Linuwu-Sense directory not found!${NC}"
+    pause
+    return 1
+  fi
+
+  if ! command -v make &>/dev/null; then
+    install_build_deps || return 1
+  fi
+
+  if is_llvm_kernel; then
+    echo -e "${YELLOW}Detected LLVM-compiled kernel, using Clang...${NC}"
+    if ! command -v clang &>/dev/null; then
+      install_build_deps || return 1
+    fi
+    build_args=(LLVM=1 CC=clang)
+  fi
+
+  # Prefer DKMS if available so kernel updates automatically rebuild linuwu_sense
+  if command -v dkms &>/dev/null && [ -f "${SCRIPT_DIR}/Linuwu-Sense/dkms.conf" ]; then
+    echo -e "${BLUE}DKMS detected — registering linuwu-sense/2.0.0 for automatic kernel-update rebuilds...${NC}"
+    dkms remove linuwu-sense/2.0.0 --all 2>/dev/null || true
+    rm -rf /usr/src/linuwu-sense-2.0.0
+    cp -r "${SCRIPT_DIR}/Linuwu-Sense" /usr/src/linuwu-sense-2.0.0
+    if dkms add -m linuwu-sense -v 2.0.0 && dkms build -m linuwu-sense -v 2.0.0 && dkms install -m linuwu-sense -v 2.0.0 --force; then
+      rmmod acer_wmi 2>/dev/null || true
+      echo "blacklist acer_wmi" > /etc/modprobe.d/blacklist-acer_wmi.conf
+      echo "linuwu_sense" > /etc/modules-load.d/linuwu_sense.conf
+      depmod -a
+      modprobe linuwu_sense || true
+      echo -e "${GREEN}Linuwu-Sense installed via DKMS!${NC}"
+      return 0
+    else
+      echo -e "${YELLOW}DKMS build failed, falling back to direct Kbuild install...${NC}"
+      dkms remove linuwu-sense/2.0.0 --all 2>/dev/null || true
+      rm -rf /usr/src/linuwu-sense-2.0.0
+    fi
+  fi
+
+  rm -rf "$build_dir"
+  cp -r "${SCRIPT_DIR}/Linuwu-Sense" "$build_dir"
+
+  if ! (cd "$build_dir" && make clean "${build_args[@]}" && make "${build_args[@]}"); then
+    echo -e "${RED}Error: Failed to build Linuwu-Sense driver${NC}"
+    rm -rf "$build_dir"
+    pause
+    return 1
+  fi
+
+  if ! (cd "$build_dir" && make install "${build_args[@]}"); then
+    echo -e "${RED}Error: Failed to install Linuwu-Sense driver${NC}"
+    rm -rf "$build_dir"
+    pause
+    return 1
+  fi
+
+  rm -rf "$build_dir"
+  echo -e "${GREEN}Linuwu-Sense kernel driver installed successfully!${NC}"
+  return 0
+}
+
+install_daemon() {
+  echo -e "${YELLOW}Installing DAMX Rust Daemon...${NC}"
+  local bin="${SCRIPT_DIR}/target/release/damx-daemon"
+  if [ ! -x "$bin" ]; then
+    echo -e "${RED}Error: Built binary not found at ${bin}${NC}"
+    return 1
+  fi
+
+  systemctl stop "${DAEMON_SERVICE_NAME}" 2>/dev/null || true
+  mkdir -p "${INSTALL_DIR}/daemon" /etc/damx /run/damx
+  cp -f "$bin" "${INSTALL_DIR}/daemon/damx-daemon"
+  chmod +x "${INSTALL_DIR}/daemon/damx-daemon"
+
+  cat > "${SYSTEMD_DIR}/${DAEMON_SERVICE_NAME}" << EOL
 [Unit]
-Description=Nitro/PredatorSense Key Detection Service
-After=multi-user.target
-After=network.target
+Description=DAMX Rust Daemon for Acer Nitro & Predator laptops
+After=local-fs.target systemd-modules-load.service
 
 [Service]
 Type=simple
-ExecStart=/usr/local/bin/nitro-key-detection.sh
+ExecStart=${INSTALL_DIR}/daemon/damx-daemon
+Restart=on-failure
+RestartSec=3
+User=root
+StandardOutput=journal
+StandardError=journal
+
+[Install]
+WantedBy=multi-user.target
+EOL
+
+  systemctl daemon-reload
+  systemctl enable "${DAEMON_SERVICE_NAME}"
+  systemctl restart "${DAEMON_SERVICE_NAME}"
+
+  if systemctl is-active --quiet "${DAEMON_SERVICE_NAME}"; then
+    echo -e "${GREEN}DAMX-Daemon installed and running!${NC}"
+    return 0
+  else
+    echo -e "${RED}Warning: DAMX-Daemon service failed to start. Check 'systemctl status ${DAEMON_SERVICE_NAME}'.${NC}"
+    return 1
+  fi
+}
+
+install_gui_and_cli() {
+  echo -e "${YELLOW}Installing DAMX Rust GUI & CLI...${NC}"
+  local gui_bin="${SCRIPT_DIR}/target/release/damx-gui"
+  local cli_bin="${SCRIPT_DIR}/target/release/damx-cli"
+
+  if [ ! -x "$gui_bin" ] || [ ! -x "$cli_bin" ]; then
+    echo -e "${RED}Error: Built Rust binaries missing in target/release/${NC}"
+    return 1
+  fi
+
+  mkdir -p "${INSTALL_DIR}/gui" "${ICON_DIR}"
+  rm -f "${INSTALL_DIR}/gui/icon.png" "${INSTALL_DIR}/gui/iconTransparent.png"
+  cp -f "$gui_bin" "${INSTALL_DIR}/gui/damx-gui"
+  chmod +x "${INSTALL_DIR}/gui/damx-gui"
+
+  cp -f "$cli_bin" "${BIN_DIR}/damx-cli"
+  chmod +x "${BIN_DIR}/damx-cli"
+
+  if [ -f "${SCRIPT_DIR}/assets/icon.png" ]; then
+    cp -f "${SCRIPT_DIR}/assets/icon.png" "${ICON_DIR}/damx.png"
+  fi
+
+  cat > "${DESKTOP_FILE_DIR}/damx.desktop" << EOL
+[Desktop Entry]
+Name=DAMX
+Comment=Div Acer Manager Max (Rust Edition)
+Exec=${INSTALL_DIR}/gui/damx-gui
+Icon=damx
+Terminal=false
+Type=Application
+Categories=System;HardwareSettings;
+StartupWMClass=damx
+Keywords=acer;nitro;predator;fan;rgb;laptop;system;
+EOL
+
+  cat > "${BIN_DIR}/DAMX" << EOL
+#!/bin/bash
+exec "${INSTALL_DIR}/gui/damx-gui" "\$@"
+EOL
+  chmod +x "${BIN_DIR}/DAMX"
+  ln -sf "${BIN_DIR}/DAMX" "${BIN_DIR}/damx"
+
+  if command -v update-desktop-database &>/dev/null; then
+    update-desktop-database "${DESKTOP_FILE_DIR}" 2>/dev/null || true
+  fi
+  if command -v gtk-update-icon-cache &>/dev/null; then
+    gtk-update-icon-cache -q /usr/share/icons/hicolor 2>/dev/null || true
+  fi
+
+  echo -e "${GREEN}DAMX GUI and damx-cli installed successfully!${NC}"
+  return 0
+}
+
+configure_nitro_button() {
+  local force_prompt="${1:-false}"
+  if [ "$force_prompt" != "true" ]; then
+    echo -e "${YELLOW}Do you want to setup your Nitro/PredatorSense hardware key? (y/N) - Waiting 10 seconds...${NC}"
+    local response="N"
+    if [ -t 0 ]; then
+      read -t 10 -n 1 -r response || response="N"
+      echo ""
+    fi
+
+    if [[ ! "$response" =~ ^[Yy]$ ]]; then
+      echo -e "${BLUE}Skipping Nitro/PredatorSense key setup.${NC}"
+      return 0
+    fi
+  fi
+
+  mkdir -p /etc/damx
+  echo -e "${YELLOW}>>> PLEASE PRESS YOUR NITRO / PREDATORSENSE BUTTON NOW (30s timeout)... <<<${NC}"
+  if "${BIN_DIR}/damx-cli" key-detect --timeout 30 --save; then
+    echo -e "${GREEN}Captured hardware keycode successfully!${NC}"
+  else
+    echo -e "${YELLOW}Timeout or no key detected. Falling back to default keycode 425.${NC}"
+    echo "NITRO_KEY=425" > /etc/damx/nitro_key.conf
+  fi
+
+  local target_user
+  target_user=$(detect_desktop_user)
+  if [ -z "$target_user" ]; then
+    echo -e "${RED}Error: Could not determine desktop user.${NC}"
+    return 1
+  fi
+
+  cat > "${SYSTEMD_DIR}/${NITRO_SERVICE_NAME}" << EOF
+[Unit]
+Description=DAMX Native Rust Nitro/PredatorSense Key Listener
+After=multi-user.target
+
+[Service]
+Type=simple
+ExecStart=${BIN_DIR}/damx-cli key-listen --user ${target_user} --bin ${BIN_DIR}/DAMX
 Restart=always
-RestartSec=10
+RestartSec=5
 StandardOutput=journal
 StandardError=journal
 User=root
-Environment=DAMX_TARGET_USER=${TARGET_USER}
+Environment=DAMX_TARGET_USER=${target_user}
 
 [Install]
 WantedBy=multi-user.target
 EOF
 
-  # Reload systemd, enable and start the service
   systemctl daemon-reload
-  systemctl enable nitro-key-detection.service
-  systemctl start nitro-key-detection.service
-  
-  # Check if service is running
-  if systemctl is-active --quiet nitro-key-detection.service; then
-    echo -e "${GREEN}✓ Nitro Key Detection Service installed and running successfully!${NC}"
-    echo -e "${GREEN}Service status: $(systemctl status nitro-key-detection.service --no-pager | grep Active)${NC}"
-  else
-    echo -e "${RED}✗ Service installation failed. Checking logs...${NC}"
-    journalctl -u nitro-key-detection.service -n 10 --no-pager
-    return 1
-  fi
-  
-  echo -e "${BLUE}Service commands:${NC}"
-  echo -e "  Start: systemctl start nitro-key-detection.service"
-  echo -e "  Stop:  systemctl stop nitro-key-detection.service"
-  echo -e "  Status: systemctl status nitro-key-detection.service"
-  echo -e "  Logs:  journalctl -u nitro-key-detection.service -f"
+  systemctl enable "${NITRO_SERVICE_NAME}"
+  systemctl restart "${NITRO_SERVICE_NAME}"
+  echo -e "${GREEN}Native Rust Nitro/PredatorSense key listener service started!${NC}"
 }
-
-# Example of how to call it from your main script
-# configure_nitro_button
 
 perform_install() {
   local skip_drivers=$1
   local is_update=$2
 
-  # If this is an update/reinstall, perform cleanup first
   if [ "$is_update" = true ]; then
-    echo -e "${BLUE}Performing cleanup before installation...${NC}"
     comprehensive_cleanup
-    echo ""
   else
-    # For fresh installs, still check for legacy installations
     cleanup_legacy_installation
-    echo ""
   fi
 
-  # Create main installation directory
-  mkdir -p ${INSTALL_DIR}
+  if ! build_rust_suite; then
+    pause
+    return 1
+  fi
 
-  # Install components
+  local driver_rc=0
   if [ "$skip_drivers" = false ]; then
     install_drivers
-    DRIVER_RESULT=$?
-    if [ $DRIVER_RESULT -ne 0 ]; then
-      echo -e "${RED}Driver installation failed; daemon and GUI installation were not attempted.${NC}"
-      return $DRIVER_RESULT
+    driver_rc=$?
+    if [ $driver_rc -ne 0 ]; then
+      echo -e "${RED}Driver installation failed.${NC}"
+      return $driver_rc
     fi
-  else
-    echo -e "${YELLOW}Skipping driver installation as requested.${NC}"
-    DRIVER_RESULT=0
   fi
 
   install_daemon
-  DAEMON_RESULT=$?
+  local daemon_rc=$?
+  install_gui_and_cli
+  local gui_rc=$?
 
-  install_gui
-  GUI_RESULT=$?
-
-  #Setup NitroButton shortcut
   configure_nitro_button
 
-  # Check if all installations were successful
-  if [ $DRIVER_RESULT -eq 0 ] && [ $DAEMON_RESULT -eq 0 ] && [ $GUI_RESULT -eq 0 ]; then
-    echo -e "${GREEN}DAMX Suite installation completed successfully!${NC}"
-    echo -e "You can now run the GUI using the ${BLUE}DAMX${NC} command or from your application launcher."
-
-    # Show service status
-    echo ""
-    echo -e "${BLUE}Service Status:${NC}"
-    systemctl status ${DAEMON_SERVICE_NAME} --no-pager -l
+  if [ $driver_rc -eq 0 ] && [ $daemon_rc -eq 0 ] && [ $gui_rc -eq 0 ]; then
+    echo -e "${GREEN}DAMX Suite v${SCRIPT_VERSION} (Rust Edition) installed successfully!${NC}"
+    echo -e "Launch GUI: ${BLUE}DAMX${NC} | CLI: ${BLUE}damx-cli status${NC}"
+    systemctl status "${DAEMON_SERVICE_NAME}" --no-pager -l || true
     pause
     return 0
-  else
-    echo -e "${RED}Some components failed to install. Please check the errors above.${NC}"
-    pause
-    return 1
   fi
-}
-
-uninstall() {
-  echo -e "${YELLOW}Uninstalling DAMX Suite...${NC}"
-  comprehensive_cleanup
-  echo -e "${GREEN}DAMX Suite uninstalled successfully!${NC}"
   pause
-  return 0
+  return 1
 }
 
-# Function to check system compatibility
 check_system() {
-  echo -e "${BLUE}Checking system compatibility...${NC}"
-
-  # Check if systemd is available
-  if ! command -v systemctl &> /dev/null; then
-    echo -e "${RED}Error: systemd is required but not found on this system.${NC}"
+  if ! command -v systemctl &>/dev/null; then
+    echo -e "${RED}Error: systemd is required.${NC}"
     return 1
   fi
-
-  # Check if we're on a supported distribution
-  if [ -f /etc/os-release ]; then
-    . /etc/os-release
-    echo "Detected OS: $PRETTY_NAME"
-  fi
-
-  echo -e "${GREEN}System compatibility check passed.${NC}"
   return 0
 }
 
 main_menu() {
-  # Perform initial system check
-  if ! check_system; then
-    echo -e "${RED}System compatibility check failed. Exiting.${NC}"
-    pause
-    exit 1
-  fi
-
+  check_system || exit 1
   while true; do
     print_banner
-
-    echo -e "Please select an option:"
-    echo -e "  ${GREEN}1${NC}) Install DAMX Suite (complete)"
-    echo -e "  ${GREEN}2${NC}) Install DAMX Suite (without drivers)"
+    echo -e "Select an option:"
+    echo -e "  ${GREEN}1${NC}) Install DAMX Rust Suite (complete + driver)"
+    echo -e "  ${GREEN}2${NC}) Install DAMX Rust Suite (without driver)"
     echo -e "  ${GREEN}3${NC}) Uninstall DAMX Suite"
-    echo -e "  ${GREEN}4${NC}) Reinstall/Update DAMX Suite (recommended for upgrades)"
+    echo -e "  ${GREEN}4${NC}) Reinstall/Update DAMX Rust Suite"
     echo -e "  ${GREEN}5${NC}) Check service status"
     echo -e "  ${GREEN}q${NC}) Quit"
     echo ""
-
-    read -p "Enter your choice [1-5 or q]: " choice
-
-    case $choice in
-      1)
-        print_banner
-        echo -e "${BLUE}Starting complete installation...${NC}"
-        perform_install false false
-        ;;
-      2)
-        print_banner
-        echo -e "${BLUE}Starting installation without drivers...${NC}"
-        perform_install true false
-        ;;
-      3)
-        print_banner
-        echo -e "${BLUE}Starting uninstallation...${NC}"
-        uninstall
-        ;;
-      4)
-        print_banner
-        echo -e "${BLUE}Starting reinstallation/update...${NC}"
-        echo -e "${YELLOW}This will completely remove the existing installation before installing the new version.${NC}"
-        perform_install false true
-        ;;
-      5)
-        print_banner
-        echo -e "${BLUE}Checking DAMX service status...${NC}"
-        echo ""
-        if systemctl list-unit-files | grep -q ${DAEMON_SERVICE_NAME}; then
-          systemctl status ${DAEMON_SERVICE_NAME} --no-pager -l
-        else
-          echo -e "${YELLOW}DAMX service not found. The suite may not be installed.${NC}"
-        fi
-        echo ""
-        pause
-        ;;
-      q|Q)
-        echo -e "${BLUE}Exiting installer. Goodbye!${NC}"
-        exit 0
-        ;;
-      *)
-        echo -e "${RED}Invalid option. Please try again.${NC}"
-        sleep 2
-        ;;
+    read -r -p "Enter your choice [1-5 or q]: " choice
+    case "$choice" in
+      1) perform_install false false ;;
+      2) perform_install true false ;;
+      3) comprehensive_cleanup; pause ;;
+      4) perform_install false true ;;
+      5) systemctl status "${DAEMON_SERVICE_NAME}" --no-pager -l || true; pause ;;
+      q|Q) exit 0 ;;
+      *) echo -e "${RED}Invalid option.${NC}"; sleep 1 ;;
     esac
   done
 }
 
-# Check and elevate privileges if needed
 check_root "$@"
 
-# Check for non-interactive / direct CLI arguments
 if [ -n "${1:-}" ]; then
-  if ! check_system; then
-    exit 1
-  fi
+  check_system || exit 1
   case "$1" in
-    1|--install|install)
-      print_banner
-      echo -e "${BLUE}Starting complete installation...${NC}"
-      perform_install false false
-      exit $?
-      ;;
-    2|--no-drivers)
-      print_banner
-      echo -e "${BLUE}Starting installation without drivers...${NC}"
-      perform_install true false
-      exit $?
-      ;;
-    3|--uninstall|uninstall)
-      print_banner
-      echo -e "${BLUE}Starting uninstallation...${NC}"
-      uninstall
-      exit $?
-      ;;
-    4|--reinstall|reinstall|--update|update)
-      print_banner
-      echo -e "${BLUE}Starting reinstallation/update...${NC}"
-      perform_install false true
-      exit $?
-      ;;
-    5|--status|status)
-      echo -e "${BLUE}Checking DAMX service status...${NC}"
-      systemctl status ${DAEMON_SERVICE_NAME} --no-pager -l
-      exit 0
-      ;;
+    1|--install|install) perform_install false false; exit $? ;;
+    2|--no-drivers) perform_install true false; exit $? ;;
+    3|--uninstall|uninstall) comprehensive_cleanup; exit 0 ;;
+    4|--reinstall|reinstall|--update|update) perform_install false true; exit $? ;;
+    5|--status|status) systemctl status "${DAEMON_SERVICE_NAME}" --no-pager -l; exit 0 ;;
+    --nitro-key|nitro-key) configure_nitro_button true; exit $? ;;
   esac
 fi
 
-# Start the installer
 main_menu
-exit 0

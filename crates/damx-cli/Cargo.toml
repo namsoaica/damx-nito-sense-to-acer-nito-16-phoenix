@@ -1,0 +1,16 @@
+[package]
+name = "damx-cli"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[[bin]]
+name = "damx-cli"
+path = "src/main.rs"
+
+[dependencies]
+anyhow.workspace = true
+clap.workspace = true
+damx-common = { path = "../damx-common" }
+libc.workspace = true
+serde_json.workspace = true

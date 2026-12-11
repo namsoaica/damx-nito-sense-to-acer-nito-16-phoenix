@@ -1,0 +1,17 @@
+[package]
+name = "damx-gui"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[[bin]]
+name = "damx-gui"
+path = "src/main.rs"
+
+[dependencies]
+anyhow.workspace = true
+damx-common = { path = "../damx-common" }
+eframe.workspace = true
+egui.workspace = true
+image.workspace = true
+serde_json.workspace = true
